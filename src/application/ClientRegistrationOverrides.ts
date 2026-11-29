@@ -72,6 +72,7 @@ export const readRegistrationOverride = async (
     userDocument,
     desiredRegistration,
     client.mastraSettings?.platform,
+    client.configPath,
     resources,
     (path) =>
       `Mastra Code mcpServers.${serverKey} in ${path} overrides the user registration. REA does not modify project MCP configuration.`,
@@ -85,6 +86,7 @@ export const readRegistrationOverride = async (
     userDocument,
     desiredRegistration,
     client.antigravityProject?.platform,
+    client.configPath,
     resources,
     (path) =>
       `Antigravity mcpServers.${serverKey} in ${path} overrides the user registration. REA does not modify that workspace file.`,
@@ -182,7 +184,10 @@ const readQwenOverride = async (
   }[] = [];
   for (const layer of [
     { path: settings.defaultsPath, project: false },
-    ...(includeProject ? [{ path: settings.projectPath, project: true }] : []),
+    ...(includeProject &&
+    !samePath(settings.projectPath, client.configPath, settings.platform)
+      ? [{ path: settings.projectPath, project: true }]
+      : []),
     { path: settings.systemPath, project: false },
   ]) {
     const read = await readOptionalDocument(layer.path, "json", resources);
@@ -330,6 +335,7 @@ const readProjectServerOverride = async (
   userDocument: ClientConfigurationDocument | undefined,
   desiredRegistration: unknown,
   platform: NodeJS.Platform | undefined,
+  userConfigPath: string,
   resources: ArtifactResourceScope | undefined,
   reason: (path: string) => string,
 ): Promise<
@@ -339,6 +345,7 @@ const readProjectServerOverride = async (
   const baseline = baselineEntry(userDocument, desiredRegistration);
   let winner: RegistrationOverride | undefined;
   for (const path of [...paths].reverse()) {
+    if (samePath(path, userConfigPath, platform)) continue;
     const read = await readOptionalDocument(path, format, resources);
     if (!read.ok) return read;
     if (read.value === undefined) continue;
@@ -357,6 +364,19 @@ const readProjectServerOverride = async (
 
 const pathApi = (platform: NodeJS.Platform) =>
   platform === "win32" ? win32 : posix;
+
+const samePath = (
+  left: string,
+  right: string,
+  platform: NodeJS.Platform,
+): boolean => {
+  const api = pathApi(platform);
+  const resolved = api.normalize(left);
+  const other = api.normalize(right);
+  return platform === "win32"
+    ? resolved.toLowerCase() === other.toLowerCase()
+    : resolved === other;
+};
 
 const sameDirectory = (
   left: string,
@@ -426,6 +446,7 @@ const readCodexOverride = async (
       ".codex",
       "config.toml",
     );
+    if (samePath(path, client.configPath, project.platform)) continue;
     const read = await readOptionalDocument(path, "toml", resources);
     if (!read.ok) return read;
     if (read.value === undefined) continue;

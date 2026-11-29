@@ -170,6 +170,34 @@ it("reports Mastra MCP as disabled and reads the higher project file", async () 
   });
 });
 
+it("updates Mastra's user file when that file is also the project candidate", async () => {
+  const home = await createTestTempDirectory("rea-mastra-home-");
+  const configPath = join(home, ".mastracode", "mcp.json");
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      mcpServers: {
+        rea: { command: "/old/node", args: ["rea.mjs", "mcp"] },
+      },
+    }),
+  );
+  const user = await readUser(configPath, "json");
+  const mastra = client("mastracode", configPath, "json", {
+    mastraSettings: {
+      mcpDisabled: false,
+      projectPaths: [configPath, join(home, ".mcp.json")],
+      platform: process.platform,
+    },
+  });
+  expect(
+    await readClientPolicyBlock(mastra, user, {
+      command: "/new/node",
+      args: ["rea.mjs", "mcp"],
+    }),
+  ).toEqual({ ok: true, value: undefined });
+});
+
 it("reports an Antigravity workspace server", async () => {
   const home = await createTestTempDirectory("rea-antigravity-project-");
   const project = join(home, ".agents", "mcp_config.json");
