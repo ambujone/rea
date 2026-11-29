@@ -7,6 +7,7 @@ import {
   hasProjectRegistrationContribution,
   inlineRegistrationOrigins,
   readEffectiveClientRegistrationConfiguration,
+  withObservedRegistrationSource,
   type ClientRegistrationScope,
   type EffectiveClientRegistrationConfiguration,
 } from "./ClientConfigurationFiles.js";
@@ -269,18 +270,20 @@ export const readClientRegistrationInspections = async (
         });
         continue;
       }
+      let effective = configuration.value;
       let {
         document: parsed,
         configPath,
         scope,
         launcherScope,
         launcherConfigPath,
-      } = configuration.value;
+      } = effective;
       const override = await readRegistrationOverride(
         client,
         parsed,
         undefined,
         options.resources,
+        options.scope,
       );
       if (!override.ok) {
         if (
@@ -299,14 +302,27 @@ export const readClientRegistrationInspections = async (
         continue;
       }
       const live = override.value?.live;
+      if (override.value !== undefined && live === undefined) {
+        record({
+          client: client.name,
+          config_path: configPath,
+          ...(scope === undefined ? {} : { scope }),
+          command: [],
+          command_identity: "unknown",
+          state: "manual",
+          remediation: override.value.block,
+        });
+        continue;
+      }
       if (live !== undefined) {
-        parsed = live.document;
-        configPath = live.path;
-        if (live.project) {
-          scope = "project";
-          launcherScope = "project";
-          launcherConfigPath = live.path;
-        }
+        effective = withObservedRegistrationSource(effective, live);
+        ({
+          document: parsed,
+          configPath,
+          scope,
+          launcherScope,
+          launcherConfigPath,
+        } = effective);
       }
       const launcherPath = launcherConfigPath ?? configPath;
       const launcherRegistrationScope = launcherScope ?? scope;
@@ -316,17 +332,7 @@ export const readClientRegistrationInspections = async (
       const reportsAbsence =
         selected || client.registrationApplicability !== true;
       if (parsed === undefined) {
-        if (override.value !== undefined)
-          record({
-            client: client.name,
-            config_path: configPath,
-            ...(selectedScope === undefined ? {} : { scope: selectedScope }),
-            command: [],
-            command_identity: "unknown",
-            state: "manual",
-            remediation: override.value.block,
-          });
-        else if (reportsAbsence)
+        if (reportsAbsence)
           record(
             unavailableStatus(client, "missing", configPath, selectedScope),
           );
@@ -412,7 +418,7 @@ export const readClientRegistrationInspections = async (
         record(
           invalidRegistrationStatus(
             client,
-            configuration.value,
+            effective,
             parsedRegistration.error,
             commandIdentity,
           ),
@@ -444,7 +450,7 @@ export const readClientRegistrationInspections = async (
         record(
           invalidRegistrationStatus(
             client,
-            configuration.value,
+            effective,
             nativeApplicability.error.cause,
             commandFacts.identity,
           ),
@@ -509,9 +515,7 @@ export const readClientRegistrationInspections = async (
             commandFacts,
             preferManaged,
           });
-      const observeProbeSetting = hasProjectRegistrationContribution(
-        configuration.value,
-      )
+      const observeProbeSetting = hasProjectRegistrationContribution(effective)
         ? undefined
         : options.observeProbeSetting;
       const status = configuredStatus({
@@ -581,7 +585,7 @@ export const readClientRegistrationInspections = async (
                 registrationEnvironment.value.timeoutInputs,
               )
             : undefined,
-        configuration: configuration.value,
+        configuration: effective,
         alignmentStale: alignment === "stale",
         providerSettings:
           options.providerSettings === undefined

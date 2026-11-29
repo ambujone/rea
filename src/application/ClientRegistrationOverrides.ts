@@ -39,6 +39,7 @@ export const readRegistrationOverride = async (
   userDocument: ClientConfigurationDocument | undefined,
   desiredRegistration: unknown,
   resources: ArtifactResourceScope | undefined,
+  scope?: "user" | "all",
 ): Promise<
   Result<RegistrationOverride | undefined, ClientConfigurationFileError>
 > => {
@@ -47,11 +48,13 @@ export const readRegistrationOverride = async (
       block:
         "MASTRACODE_DISABLE_MCP is set, so Mastra Code loads no MCP servers. REA does not edit that process environment.",
     });
+  const includeProject = scope !== "user";
   const qwen = await readQwenOverride(
     client,
     userDocument,
     desiredRegistration,
     resources,
+    includeProject,
   );
   if (!qwen.ok || qwen.value !== undefined) return qwen;
   const claude = await readClaudeOverride(
@@ -62,7 +65,7 @@ export const readRegistrationOverride = async (
   );
   if (!claude.ok || claude.value !== undefined) return claude;
   const mastra = await readProjectServerOverride(
-    client.mastraSettings === undefined
+    !includeProject || client.mastraSettings === undefined
       ? []
       : client.mastraSettings.projectPaths,
     "json",
@@ -75,7 +78,7 @@ export const readRegistrationOverride = async (
   );
   if (!mastra.ok || mastra.value !== undefined) return mastra;
   const antigravity = await readProjectServerOverride(
-    client.antigravityProject === undefined
+    !includeProject || client.antigravityProject === undefined
       ? []
       : [client.antigravityProject.path],
     "json",
@@ -87,6 +90,7 @@ export const readRegistrationOverride = async (
       `Antigravity mcpServers.${serverKey} in ${path} overrides the user registration. REA does not modify that workspace file.`,
   );
   if (!antigravity.ok || antigravity.value !== undefined) return antigravity;
+  if (!includeProject) return ok(undefined);
   return readCodexOverride(
     client,
     userDocument,
@@ -164,6 +168,7 @@ const readQwenOverride = async (
   userDocument: ClientConfigurationDocument | undefined,
   desiredRegistration: unknown,
   resources: ArtifactResourceScope | undefined,
+  includeProject: boolean,
 ): Promise<
   Result<RegistrationOverride | undefined, ClientConfigurationFileError>
 > => {
@@ -173,22 +178,23 @@ const readQwenOverride = async (
   const layers: {
     readonly path: string;
     readonly document: ClientConfigurationDocument | undefined;
+    readonly project: boolean;
   }[] = [];
-  for (const path of [
-    settings.defaultsPath,
-    settings.projectPath,
-    settings.systemPath,
+  for (const layer of [
+    { path: settings.defaultsPath, project: false },
+    ...(includeProject ? [{ path: settings.projectPath, project: true }] : []),
+    { path: settings.systemPath, project: false },
   ]) {
-    const read = await readOptionalDocument(path, "json", resources);
+    const read = await readOptionalDocument(layer.path, "json", resources);
     if (!read.ok) return read;
-    layers.push({ path, document: read.value });
+    layers.push({ ...layer, document: read.value });
   }
-  const ordered = [
-    layers[0],
-    { path: client.configPath, document: userDocument },
-    layers[1],
-    layers[2],
-  ];
+  const userLayer = {
+    path: client.configPath,
+    document: userDocument,
+    project: false,
+  };
+  const ordered = [layers[0], userLayer, ...layers.slice(1)];
   const excluding = ordered.findLast(
     (layer) =>
       layer?.document !== undefined &&
@@ -200,21 +206,28 @@ const readQwenOverride = async (
     return ok({
       block: `Qwen mcp.excluded blocks ${serverKey} in ${excluding.path}. REA does not modify system or project settings.`,
     });
-  let winner: RegistrationOverride | undefined;
+  let active = ordered[0];
   for (const layer of ordered) {
-    if (layer?.document === undefined || layer.path === client.configPath)
-      continue;
+    if (layer?.document === undefined) continue;
     if (!Object.hasOwn(layer.document.servers, serverKey)) continue;
-    winner = liveOverride(
-      layer.path,
-      layer.document,
+    active = layer;
+  }
+  if (
+    active?.document === undefined ||
+    active.path === client.configPath ||
+    !Object.hasOwn(active.document.servers, serverKey)
+  )
+    return ok(undefined);
+  return ok(
+    liveOverride(
+      active.path,
+      active.document,
       baseline,
       settings.platform,
-      layer.path === settings.projectPath,
-      `Qwen mcpServers.${serverKey} in ${layer.path} overrides the user registration. REA does not modify that file.`,
-    );
-  }
-  return ok(winner);
+      active.project,
+      `Qwen mcpServers.${serverKey} in ${active.path} overrides the user registration. REA does not modify that file.`,
+    ),
+  );
 };
 
 const deniesRea = (document: Record<string, unknown>): boolean => {
@@ -269,17 +282,20 @@ const readClaudeOverride = async (
       : undefined;
   if (managedFile.value !== undefined) {
     const exclusive = managedFile.value;
-    const fileEntry = Object.hasOwn(exclusive.servers, serverKey)
+    const definedInFile = Object.hasOwn(exclusive.servers, serverKey);
+    const fileEntry = definedInFile
       ? exclusive.servers[serverKey]
       : providedEntry;
     if (fileEntry === undefined)
       return ok({
         block: `Claude Code managed-mcp.json at ${settings.managedMcpPath} has exclusive control and does not load the user registration. REA does not modify managed MCP configuration.`,
       });
-    const document =
-      fileEntry === exclusive.servers[serverKey]
-        ? exclusive
-        : withServer(exclusive, fileEntry);
+    const sourcePath = definedInFile
+      ? settings.managedMcpPath
+      : settings.managedSettingsPath;
+    const document = definedInFile
+      ? exclusive
+      : withServer(exclusive, fileEntry);
     const replaced = entryDiffers(
       fileEntry,
       baseline,
@@ -288,9 +304,9 @@ const readClaudeOverride = async (
     );
     return ok({
       block: replaced
-        ? `Claude Code loads ${serverKey} from ${settings.managedMcpPath}, which replaces the user registration. REA does not modify that file.`
+        ? `Claude Code loads ${serverKey} from ${sourcePath}, which replaces the user registration. REA does not modify that file.`
         : `Claude Code managed-mcp.json at ${settings.managedMcpPath} has exclusive control. The user registration is not loaded. REA does not modify that file.`,
-      live: { path: settings.managedMcpPath, project: false, document },
+      live: { path: sourcePath, project: false, document },
     });
   }
   if (providedEntry === undefined || settingsDocument === undefined)

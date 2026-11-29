@@ -598,6 +598,49 @@ export const hasProjectRegistrationContribution = ({
 }: EffectiveClientRegistrationConfiguration): boolean =>
   declarations.some(({ source }) => source.scope === "project");
 
+/**
+ * Replace the reported registration with the layer the client actually loads.
+ * A project layer is a project declaration, so probe admission stays closed.
+ */
+export const withObservedRegistrationSource = (
+  configuration: EffectiveClientRegistrationConfiguration,
+  live: {
+    readonly path: string;
+    readonly project: boolean;
+    readonly document: ClientConfigurationDocument;
+  },
+): EffectiveClientRegistrationConfiguration => {
+  const source: ClientConfigurationSource = {
+    ...live.document,
+    sourcePath: live.path,
+    ...(live.project
+      ? { scope: "project" as const }
+      : configuration.scope === undefined
+        ? {}
+        : { scope: configuration.scope }),
+  };
+  const entry = live.document.servers[PRODUCT_IDENTITY.mcpServerKey];
+  const declarations =
+    entry === undefined
+      ? configuration.declarations
+      : [
+          ...configuration.declarations.filter(
+            (declaration) => declaration.source.sourcePath !== live.path,
+          ),
+          { source, entry },
+        ];
+  return {
+    ...configuration,
+    document: live.document,
+    configPath: live.path,
+    ...(live.project
+      ? { scope: "project" as const, launcherScope: "project" as const }
+      : {}),
+    launcherConfigPath: live.path,
+    declarations,
+  };
+};
+
 export interface ProjectConfigurationReadOptions {
   readonly projectDirectory: string;
   /** The registration transaction must still select a native project source. */
