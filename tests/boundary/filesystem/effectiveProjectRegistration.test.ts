@@ -479,6 +479,30 @@ it("replaces overridden Kiro settings in user reads and inspects the winning age
     status: "update",
     targetClient: expect.objectContaining({ configPath: agent }),
   });
+  if (inspection.status !== "update" || inspection.targetClient === undefined)
+    return;
+
+  const later = join(home, ".kiro", "agents", "later.json");
+  const laterText = JSON.stringify({
+    mcpServers: { rea: { command: "/later/node", args: ["mcp"] } },
+  });
+  await writeText(later, laterText);
+  const approved = await configureClientConfiguration(
+    inspection.targetClient,
+    {},
+    ["/durable/node", "/durable/rea", "mcp"],
+  );
+  expect(approved.status).not.toBe("invalid_configuration");
+  expect(await readFile(later, "utf8")).toBe(laterText);
+  const rediscovered = await configureClientConfiguration(
+    clientFor("kiro"),
+    {},
+    ["/durable/node", "/durable/rea", "mcp"],
+  );
+  expect(rediscovered).toMatchObject({
+    status: "failed",
+    reason: "invalid_configuration",
+  });
 });
 
 it("removes a bare Copilot project server map during project uninstall", async () => {
